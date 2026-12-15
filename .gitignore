@@ -1,0 +1,26 @@
+# Dependencies
+node_modules/
+.bun-local/
+
+# Build output
+build/
+dist/
+server.js
+coverage/
+*.tsbuildinfo
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.log
+
+# Local tooling, backups & scratch artifacts
+.aistudio/
+.codex-tmp/
+backups/
+public/assets/aistudio/
