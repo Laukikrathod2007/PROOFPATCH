@@ -78,14 +78,17 @@ Instead of forcing users to trust one opaque cleaning pass, ProofPatch lets you 
 
 ## Screenshots
 
-> No verified UI screenshots are committed in this repository yet. Add captured PNGs under `docs/screenshots/` and link them below before final submission.
+### 1. Repair Lab (Upload, Live CSV Editor, Baseline Provenance & Live SSE Stream)
+![Repair Lab](docs/screenshots/01-repair-lab.png)
 
-| Screen | Screenshot Placeholder |
-| :--- | :--- |
-| **Repair Lab** (dataset upload, baseline metrics, SHA-256 digest) | `![Repair Lab](docs/screenshots/01-repair-lab.png)` *(pending capture)* |
-| **Strategy Comparison** (Conservative vs. Standard vs. Investigative) | `![Strategy Comparison](docs/screenshots/02-strategy-comparison.png)` *(pending capture)* |
-| **Archil Evidence** (live disk persistence & separate-client read-back) | `![Archil Evidence](docs/screenshots/03-archil-evidence.png)` *(pending capture)* |
-| **Review & Export** (cell diffs, validation status, audit report downloads) | `![Review & Export](docs/screenshots/04-review-export.png)` *(pending capture)* |
+### 2. Strategy Comparison (Parallel Outcome Matrix & Trade-Offs)
+![Strategy Comparison](docs/screenshots/02-strategy-comparison.png)
+
+### 3. Archil Evidence (Disk Identity, Checkpoint Branching & Read-Back Verification)
+![Archil Evidence](docs/screenshots/03-archil-evidence.png)
+
+### 4. Review & Export (Cell Diff Approval, Validation & Audit Downloads)
+![Review and Export](docs/screenshots/04-review-export.png)
 
 ---
 
@@ -318,7 +321,7 @@ npm run build
 
 ## License
 
-No root `LICENSE` file is currently present in this repository. (`src/App.tsx` includes an `SPDX-License-Identifier: Apache-2.0` header comment.) Please confirm and add the desired `LICENSE` file at the repository root before treating the project as licensed for redistribution.
+Licensed under the **Apache License, Version 2.0** — see [`LICENSE`](LICENSE) for the full text.
 
 ---
 
