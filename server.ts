@@ -38,6 +38,9 @@ app.get('/api/health', (_req, res) => {
     ok: true,
     hasApiKey: Boolean(getGeminiClient()),
     archilConfigured: archilStatus.configured,
+    archilRegion: archilStatus.region,
+    archilDiskName: archilStatus.diskName,
+    timestamp: new Date().toISOString(),
   });
 });
 
@@ -84,6 +87,116 @@ app.post('/api/proofpatch/run', async (req, res) => {
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Failed to parse CSV dataset.';
     res.status(400).json({ error: msg });
+  }
+});
+
+// Real-time Server-Sent Events (SSE) endpoint streaming every actual step as it completes
+app.post('/api/proofpatch/stream', async (req, res) => {
+  const datasetCsv =
+    typeof req.body?.datasetCsv === 'string' && req.body.datasetCsv.trim().length > 0
+      ? req.body.datasetCsv
+      : MESSY_CUSTOMER_ORDERS_CSV;
+  const datasetName =
+    typeof req.body?.datasetName === 'string' && req.body.datasetName.trim().length > 0
+      ? req.body.datasetName.trim()
+      : 'customer_orders.csv';
+  const preferredDiskId =
+    typeof req.body?.diskId === 'string' && req.body.diskId.trim().length > 0
+      ? req.body.diskId.trim()
+      : undefined;
+  const fromCheckpoint =
+    typeof req.body?.fromCheckpoint === 'string' && req.body.fromCheckpoint.trim().length > 0
+      ? req.body.fromCheckpoint.trim()
+      : undefined;
+
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders?.();
+
+  const sendEvent = (type: string, payload: Record<string, unknown>) => {
+    if (res.writableEnded) return;
+    res.write(`event: ${type}\n`);
+    res.write(`data: ${JSON.stringify({ ...payload, timestamp: new Date().toISOString() })}\n\n`);
+  };
+
+  try {
+    const t0 = performance.now();
+    sendEvent('stage', {
+      id: 'parse',
+      label: 'Parsing & hashing immutable baseline CSV',
+      status: 'running',
+      detail: `Reading ${datasetName}...`,
+    });
+
+    const run = await runProofPatchStrategies(datasetCsv, datasetName);
+    const engineMs = Math.round((performance.now() - t0) * 10) / 10;
+
+    sendEvent('stage', {
+      id: 'parse',
+      label: 'Baseline SHA-256 verified',
+      status: 'ok',
+      durationMs: engineMs,
+      detail: `${run.originalMetrics.totalRows} rows · SHA-256 ${run.originalMetrics.originalHash.slice(0, 16)}... · ${run.originalMetrics.validationIssues.length} baseline issue(s)`,
+    });
+
+    for (const s of run.strategies) {
+      sendEvent('strategy', {
+        id: s.id,
+        name: s.name,
+        status: 'ok',
+        detail: `${s.metrics.rowsRetained}/${s.metrics.totalRows} rows retained · ${s.metrics.modificationCount} edit(s) · ${s.metrics.categoryConsistencyPct}% categories · ${s.flaggedRecords.length} flagged · SHA-256 ${s.metrics.outputHash.slice(0, 12)}...`,
+        outputHash: s.metrics.outputHash,
+        modificationCount: s.metrics.modificationCount,
+        flaggedCount: s.flaggedRecords.length,
+        categoryConsistencyPct: s.metrics.categoryConsistencyPct,
+      });
+    }
+
+    sendEvent('stage', {
+      id: 'archil',
+      label: 'Running Archil persistence & read-back verification',
+      status: 'running',
+      detail: fromCheckpoint
+        ? `Attempting checkpoint branch fork from "${fromCheckpoint}"...`
+        : 'Checking Archil configuration and persisting artifacts...',
+    });
+
+    const tArchil = performance.now();
+    const archil = await persistProofPatchRunToArchil(
+      run,
+      preferredDiskId,
+      fromCheckpoint,
+      (ev) => {
+        sendEvent('archil_event', {
+          step: ev.step,
+          status: ev.status.toLowerCase(),
+          detail: ev.detail,
+        });
+      }
+    );
+    const archilMs = Math.round((performance.now() - tArchil) * 10) / 10;
+
+    sendEvent('stage', {
+      id: 'archil',
+      label: archil.connected ? 'Archil read-back verified' : 'Completed in local-only mode',
+      status: archil.connected ? 'ok' : 'warn',
+      durationMs: archilMs,
+      detail: archil.connected
+        ? `Verified on disk "${archil.diskName}" (${archil.diskId}) · ${archil.persistedKeys.length} object(s) persisted.`
+        : 'Deterministic engine succeeded cleanly (set ARCHIL_API_KEY for live cloud disk persistence).',
+    });
+
+    sendEvent('complete', {
+      run,
+      archil,
+      totalMs: Math.round((performance.now() - t0) * 10) / 10,
+    });
+    res.end();
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Failed to parse CSV dataset.';
+    sendEvent('error', { error: msg });
+    res.end();
   }
 });
 

@@ -292,23 +292,30 @@ export async function runArchilPersistenceTest(
 export async function persistProofPatchRunToArchil(
   run: ProofPatchRunResult,
   preferredDiskId?: string,
-  fromCheckpoint?: string
+  fromCheckpoint?: string,
+  onEvent?: (event: ArchilEvidenceEvent) => void
 ): Promise<ArchilExecutionReport> {
   const { apiKey, region, diskId, branch } = getArchilConfig();
   const targetDiskId = preferredDiskId?.trim() || diskId;
 
   if (!apiKey) {
-    return runArchilPersistenceTest(run.originalCsv, targetDiskId);
+    const report = await runArchilPersistenceTest(run.originalCsv, targetDiskId);
+    report.events.forEach((ev) => onEvent?.(ev));
+    return report;
   }
 
   const writeClient = new Archil({ apiKey, region });
   const events: ArchilEvidenceEvent[] = [];
+  const pushEvent = (event: ArchilEvidenceEvent) => {
+    events.push(event);
+    onEvent?.(event);
+  };
   const persistedKeys: string[] = [];
   const branchesCreated: ArchilExecutionReport['branchesCreated'] = [];
 
   try {
     const disk = await getExistingPinnedDisk(writeClient, targetDiskId);
-    events.push({
+    pushEvent({
       step: 'archil.disks.get (existing disk)',
       status: 'OK',
       detail: `Opened existing disk "${disk.name}" (${disk.id}) in ${disk.region}.`,
@@ -328,7 +335,7 @@ export async function persistProofPatchRunToArchil(
       timestamp: nowIso(),
     };
 
-    events.push({
+    pushEvent({
       step: 'Execution 1 · disk.putObject (original seed)',
       status: 'OK',
       detail: `Wrote ${origKey} (${writeExecution.byteLength} bytes, SHA-256 ${run.originalMetrics.originalHash.slice(0, 16)}...).`,
@@ -352,7 +359,7 @@ export async function persistProofPatchRunToArchil(
       timestamp: nowIso(),
     };
 
-    events.push({
+    pushEvent({
       step: 'Execution 2 · separate client disks.get + getObject (seed verify)',
       status: readBackVerified ? 'OK' : 'ERROR',
       detail: readBackVerified
@@ -383,7 +390,7 @@ export async function persistProofPatchRunToArchil(
             filesystemId: createdBranch.filesystem_id,
             fromCheckpoint: createdBranch.from_checkpoint_name,
           });
-          events.push({
+          pushEvent({
             step: `disk.createBranch + getObject (${strategy.id})`,
             status: branchVerified ? 'OK' : 'ERROR',
             detail: `Created branch "${createdBranch.branch_name}" (${createdBranch.filesystem_id}) from checkpoint "${checkpointName}" and verified SHA-256.`,
@@ -391,7 +398,7 @@ export async function persistProofPatchRunToArchil(
           });
         } catch (branchErr) {
           const msg = branchErr instanceof Error ? branchErr.message : String(branchErr);
-          events.push({
+          pushEvent({
             step: `disk.createBranch (${strategy.id})`,
             status: 'WARN',
             detail: `Could not branch from checkpoint "${checkpointName}": ${msg}. Persisting to isolated strategy path on disk "${disk.name}" instead.`,
@@ -410,7 +417,7 @@ export async function persistProofPatchRunToArchil(
         const strategyReadHash = await sha256Hex(strategyReadText);
         const strategyVerified = strategyReadHash === strategy.metrics.outputHash;
         persistedKeys.push(strategyKey);
-        events.push({
+        pushEvent({
           step: `disk.putObject + separate getObject (${strategy.id})`,
           status: strategyVerified ? 'OK' : 'ERROR',
           detail: `Wrote ${strategyKey} and verified separate read-back SHA-256 ${strategyReadHash.slice(0, 16)}...`,
@@ -442,7 +449,7 @@ export async function persistProofPatchRunToArchil(
     };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    events.push({
+    pushEvent({
       step: 'Archil persistence error',
       status: 'ERROR',
       detail: msg,
