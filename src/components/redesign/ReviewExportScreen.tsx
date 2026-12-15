@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -6,6 +6,7 @@ import {
   Download,
   Play,
   RotateCcw,
+  Search,
   ShieldCheck,
   X,
 } from 'lucide-react';
@@ -63,10 +64,32 @@ export function ReviewExportScreen({
   archilReport,
   onNavigate,
 }: ReviewExportScreenProps) {
+  const [diffQuery, setDiffQuery] = useState('');
+  const [diffFilter, setDiffFilter] = useState<'all' | 'approved' | 'rejected'>('all');
+
   const selectedStrategy: StrategyResult | null = useMemo(() => {
     if (!runResult) return null;
     return runResult.strategies.find((s) => s.id === selectedStrategyId) || runResult.strategies[0];
   }, [runResult, selectedStrategyId]);
+
+  const filteredDiffs = useMemo(() => {
+    if (!selectedStrategy) return [];
+    const q = diffQuery.trim().toLowerCase();
+    return selectedStrategy.diffs
+      .map((diff, idx) => ({ diff, idx, key: getDiffKey(diff, idx) }))
+      .filter(({ diff, key }) => {
+        const state = decisions[key] ?? 'approved';
+        if (diffFilter !== 'all' && state !== diffFilter) return false;
+        if (!q) return true;
+        return (
+          diff.orderId.toLowerCase().includes(q) ||
+          diff.column.toLowerCase().includes(q) ||
+          diff.before.toLowerCase().includes(q) ||
+          diff.after.toLowerCase().includes(q) ||
+          diff.rule.toLowerCase().includes(q)
+        );
+      });
+  }, [selectedStrategy, decisions, diffFilter, diffQuery]);
 
   const diffStats = useMemo(() => {
     if (!selectedStrategy) return { approved: 0, rejected: 0 };
@@ -368,15 +391,47 @@ export function ReviewExportScreen({
 
       {/* Cell-by-Cell Diff Table */}
       <section className="rounded-md border border-[#DFE1DC] bg-white">
-        <div className="border-b border-[#DFE1DC] px-5 py-4 sm:px-6 flex flex-wrap items-center justify-between gap-2">
+        <div className="border-b border-[#DFE1DC] px-5 py-4 sm:px-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <h2 className="text-[17px] font-semibold text-[#171B22]">
-              Cell-by-Cell Proposed Changes ({selectedStrategy.diffs.length})
+              Cell-by-Cell Proposed Changes ({filteredDiffs.length}/{selectedStrategy.diffs.length})
             </h2>
             <p className="mt-0.5 text-[13px] text-[#515966]">
               Toggle Approve or Reject on any cell change, then click &ldquo;Execute approved
               changes&rdquo; to update the exportable CSV and SHA-256 hash.
             </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative">
+              <Search
+                className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#515966]"
+                aria-hidden="true"
+              />
+              <input
+                type="search"
+                value={diffQuery}
+                onChange={(e) => setDiffQuery(e.target.value)}
+                placeholder="Filter diffs..."
+                aria-label="Filter cell diffs"
+                className="w-44 rounded-md border border-[#DFE1DC] bg-[#F7F7F4] py-1.5 pl-8 pr-2.5 text-[12px] text-[#171B22] placeholder:text-[#515966] focus:border-[#3159C9] focus:bg-white focus:outline-none"
+              />
+            </div>
+            <div className="inline-flex rounded-md border border-[#DFE1DC] bg-[#F7F7F4] p-0.5 text-[12px]">
+              {(['all', 'approved', 'rejected'] as const).map((mode) => (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => setDiffFilter(mode)}
+                  className={`rounded px-2.5 py-1 font-medium capitalize cursor-pointer ${
+                    diffFilter === mode
+                      ? 'bg-white text-[#171B22] shadow-2xs ring-1 ring-[#DFE1DC]'
+                      : 'text-[#515966] hover:text-[#171B22]'
+                  }`}
+                >
+                  {mode}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
 
@@ -394,8 +449,14 @@ export function ReviewExportScreen({
               </tr>
             </thead>
             <tbody className="divide-y divide-[#DFE1DC] text-[13px]">
-              {selectedStrategy.diffs.map((diff, idx) => {
-                const key = getDiffKey(diff, idx);
+              {filteredDiffs.length === 0 && (
+                <tr>
+                  <td colSpan={7} className="px-4 py-6 text-center text-[13px] text-[#515966]">
+                    No cell diffs match your current search/filter.
+                  </td>
+                </tr>
+              )}
+              {filteredDiffs.map(({ diff, key }) => {
                 const decision = decisions[key] ?? 'approved';
                 const isRejected = decision === 'rejected';
                 return (

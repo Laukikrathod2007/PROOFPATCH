@@ -121,9 +121,17 @@ export function StrategyComparisonScreen({
                       {strat.subtitle}
                     </td>
                     <td className="px-4 py-4 align-top text-right font-mono tabular-nums text-[#171B22]">
-                      {strat.metrics.rowsRetained}/{strat.metrics.totalRows}
+                      <span>{strat.metrics.rowsRetained}/{strat.metrics.totalRows}</span>
+                      <div className="mt-1.5 ml-auto h-1.5 w-20 overflow-hidden rounded-full bg-[#EFEEE9]">
+                        <div
+                          className="h-full rounded-full bg-[#327B68] transition-all duration-300"
+                          style={{
+                            width: `${strat.metrics.totalRows ? Math.round((strat.metrics.rowsRetained / strat.metrics.totalRows) * 100) : 100}%`,
+                          }}
+                        />
+                      </div>
                       {strat.metrics.rowsRemovedCount > 0 && (
-                        <span className="block text-[11px] text-[#515966]">
+                        <span className="mt-1 block text-[11px] text-[#515966]">
                           (-{strat.metrics.rowsRemovedCount} removed)
                         </span>
                       )}
@@ -132,7 +140,13 @@ export function StrategyComparisonScreen({
                       {strat.metrics.modificationCount}
                     </td>
                     <td className="px-4 py-4 align-top text-right font-mono tabular-nums text-[#171B22]">
-                      {strat.metrics.categoryConsistencyPct}%
+                      <span>{strat.metrics.categoryConsistencyPct}%</span>
+                      <div className="mt-1.5 ml-auto h-1.5 w-20 overflow-hidden rounded-full bg-[#EFEEE9]">
+                        <div
+                          className="h-full rounded-full bg-[#3159C9] transition-all duration-300"
+                          style={{ width: `${strat.metrics.categoryConsistencyPct}%` }}
+                        />
+                      </div>
                     </td>
                     <td className="px-4 py-4 align-top text-right font-mono tabular-nums">
                       <span
