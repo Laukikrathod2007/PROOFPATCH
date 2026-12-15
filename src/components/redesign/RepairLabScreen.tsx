@@ -5,16 +5,20 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  Code2,
   Copy,
+  Download,
   FileSpreadsheet,
   Play,
   RotateCcw,
+  Terminal,
   Upload,
 } from 'lucide-react';
 import type { ArchilExecutionReport } from '../../lib/archilAdapter';
+import type { LiveStreamEvent } from '../../lib/liveStream';
 import type { ProofPatchRunResult } from '../../lib/proofpatch';
 import type { WorkspaceViewId } from './AppShell';
-import { copyToClipboard, shortHash } from './utils';
+import { copyToClipboard, downloadTextFile, shortHash } from './utils';
 
 interface RepairLabScreenProps {
   datasetName: string;
@@ -22,7 +26,11 @@ interface RepairLabScreenProps {
   runResult: ProofPatchRunResult | null;
   archilReport: ArchilExecutionReport | null;
   isRunningStrategies: boolean;
+  isLiveEditing?: boolean;
+  liveEvents?: LiveStreamEvent[];
+  lastRunDurationMs?: number | null;
   errorMsg: string | null;
+  onLiveEditCsv?: (nextCsv: string) => void;
   onRunStrategies: (csvText?: string, name?: string) => Promise<void>;
   onLoadSample: () => Promise<void>;
   onUploadDataset: (csvText: string, fileName: string) => Promise<void>;
@@ -35,7 +43,11 @@ export function RepairLabScreen({
   runResult,
   archilReport,
   isRunningStrategies,
+  isLiveEditing = false,
+  liveEvents = [],
+  lastRunDurationMs = null,
   errorMsg,
+  onLiveEditCsv,
   onRunStrategies,
   onLoadSample,
   onUploadDataset,
@@ -43,6 +55,7 @@ export function RepairLabScreen({
 }: RepairLabScreenProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [showOriginalRows, setShowOriginalRows] = useState(false);
+  const [inputMode, setInputMode] = useState<'upload' | 'editor'>('upload');
   const [isDragging, setIsDragging] = useState(false);
   const [copiedHash, setCopiedHash] = useState(false);
 
@@ -116,90 +129,157 @@ export function RepairLabScreen({
                   1. Dataset Input & Execution
                 </h2>
                 <p className="mt-1 text-[14px] text-[#515966]">
-                  Upload a customer-orders CSV or use the verified sample dataset to run Conservative,
-                  Standard, and Investigative pipelines in parallel.
+                  Upload a customer-orders CSV, edit rows live, or use the verified sample dataset
+                  to stream Conservative, Standard, and Investigative pipelines in parallel.
                 </p>
               </div>
-              <span className="shrink-0 font-mono text-[12px] text-[#515966]">
-                Active: {datasetName}
-              </span>
+              <div className="flex items-center gap-1 rounded-md border border-[#DFE1DC] bg-[#F7F7F4] p-0.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setInputMode('upload')}
+                  className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-[12px] font-medium transition-colors cursor-pointer ${
+                    inputMode === 'upload'
+                      ? 'bg-white text-[#171B22] shadow-2xs ring-1 ring-[#DFE1DC]'
+                      : 'text-[#515966] hover:text-[#171B22]'
+                  }`}
+                >
+                  <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>File Upload</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setInputMode('editor')}
+                  className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-[12px] font-medium transition-colors cursor-pointer ${
+                    inputMode === 'editor'
+                      ? 'bg-white text-[#171B22] shadow-2xs ring-1 ring-[#DFE1DC]'
+                      : 'text-[#515966] hover:text-[#171B22]'
+                  }`}
+                >
+                  <Code2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Live CSV Editor</span>
+                </button>
+              </div>
             </div>
 
-            {/* Drag and drop CSV zone */}
-            <div
-              onDragOver={(e) => {
-                e.preventDefault();
-                setIsDragging(true);
-              }}
-              onDragLeave={() => setIsDragging(false)}
-              onDrop={(e) => void handleDrop(e)}
-              className={`mt-5 rounded-md border border-dashed px-5 py-6 transition-colors ${
-                isDragging
-                  ? 'border-[#3159C9] bg-[#F4F7FE]'
-                  : 'border-[#C5C9C1] bg-[#F7F7F4]'
-              }`}
-            >
-              <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-                <div className="flex items-start gap-3.5 min-w-0">
-                  <FileSpreadsheet
-                    className="mt-0.5 h-5 w-5 shrink-0 text-[#3159C9]"
-                    aria-hidden="true"
-                  />
-                  <div className="min-w-0">
-                    <p className="text-[15px] font-medium text-[#171B22]">
-                      Drop a <span className="font-mono">.csv</span> file here, or choose from disk
-                    </p>
-                    <p className="mt-0.5 text-[13px] text-[#515966]">
-                      Required headers: order_id, customer_email, order_date, category, order_total,
-                      quantity, status
-                    </p>
+            {inputMode === 'upload' ? (
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setIsDragging(true);
+                }}
+                onDragLeave={() => setIsDragging(false)}
+                onDrop={(e) => void handleDrop(e)}
+                className={`mt-5 rounded-md border border-dashed px-5 py-6 transition-colors ${
+                  isDragging
+                    ? 'border-[#3159C9] bg-[#F4F7FE]'
+                    : 'border-[#C5C9C1] bg-[#F7F7F4]'
+                }`}
+              >
+                <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="flex items-start gap-3.5 min-w-0">
+                    <FileSpreadsheet
+                      className="mt-0.5 h-5 w-5 shrink-0 text-[#3159C9]"
+                      aria-hidden="true"
+                    />
+                    <div className="min-w-0">
+                      <p className="text-[15px] font-medium text-[#171B22]">
+                        Drop a <span className="font-mono">.csv</span> file here, or choose from disk
+                      </p>
+                      <p className="mt-0.5 text-[13px] text-[#515966]">
+                        Required headers: order_id, customer_email, order_date, category, order_total,
+                        quantity, status
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                    <label className="inline-flex items-center gap-2 rounded-md border border-[#DFE1DC] bg-white px-3.5 py-2 text-[14px] font-medium text-[#171B22] transition-colors hover:bg-[#EFEEE9] cursor-pointer">
+                      <Upload className="h-4 w-4 text-[#515966]" aria-hidden="true" />
+                      <span>Upload CSV</span>
+                      <input
+                        ref={fileInputRef}
+                        type="file"
+                        accept=".csv,text/csv"
+                        onChange={(e) => void handleFileChange(e)}
+                        className="sr-only"
+                      />
+                    </label>
+
+                    <button
+                      type="button"
+                      onClick={() => void onLoadSample()}
+                      disabled={isRunningStrategies}
+                      className="inline-flex items-center gap-2 rounded-md border border-[#DFE1DC] bg-white px-3.5 py-2 text-[14px] font-medium text-[#171B22] transition-colors hover:bg-[#EFEEE9] disabled:opacity-50 cursor-pointer"
+                    >
+                      <RotateCcw className="h-4 w-4 text-[#515966]" aria-hidden="true" />
+                      <span>Load sample</span>
+                    </button>
                   </div>
                 </div>
-
-                <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-                  <label className="inline-flex items-center gap-2 rounded-md border border-[#DFE1DC] bg-white px-3.5 py-2 text-[14px] font-medium text-[#171B22] transition-colors hover:bg-[#EFEEE9] cursor-pointer">
-                    <Upload className="h-4 w-4 text-[#515966]" aria-hidden="true" />
-                    <span>Upload CSV</span>
-                    <input
-                      ref={fileInputRef}
-                      type="file"
-                      accept=".csv,text/csv"
-                      onChange={(e) => void handleFileChange(e)}
-                      className="sr-only"
+              </div>
+            ) : (
+              <div className="mt-5 space-y-2">
+                <div className="flex items-center justify-between gap-2 text-[12px] text-[#515966]">
+                  <span className="inline-flex items-center gap-1.5 font-mono">
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${
+                        isLiveEditing ? 'bg-[#3159C9] animate-pulse' : 'bg-[#327B68]'
+                      }`}
                     />
-                  </label>
-
+                    {isLiveEditing
+                      ? 'Recomputing hashes & strategies...'
+                      : 'Live sync active — edit any cell to watch metrics update instantly'}
+                  </span>
                   <button
                     type="button"
                     onClick={() => void onLoadSample()}
-                    disabled={isRunningStrategies}
-                    className="inline-flex items-center gap-2 rounded-md border border-[#DFE1DC] bg-white px-3.5 py-2 text-[14px] font-medium text-[#171B22] transition-colors hover:bg-[#EFEEE9] disabled:opacity-50 cursor-pointer"
+                    className="font-medium text-[#3159C9] hover:underline cursor-pointer"
                   >
-                    <RotateCcw className="h-4 w-4 text-[#515966]" aria-hidden="true" />
-                    <span>Load sample dataset</span>
+                    Reset sample
                   </button>
                 </div>
+                <textarea
+                  value={datasetCsv}
+                  onChange={(e) => onLiveEditCsv?.(e.target.value)}
+                  spellCheck={false}
+                  rows={8}
+                  aria-label="Live CSV Editor"
+                  className="w-full rounded-md border border-[#DFE1DC] bg-[#F7F7F4] p-3 font-mono text-[12px] leading-relaxed text-[#171B22] focus:border-[#3159C9] focus:bg-white focus:outline-none"
+                />
               </div>
-            </div>
+            )}
 
             {/* Primary CTA row */}
             <div className="mt-5 flex flex-wrap items-center justify-between gap-4 border-t border-[#DFE1DC] pt-5">
-              <div className="text-[13px] text-[#515966]">
+              <div className="flex flex-wrap items-center gap-3 text-[13px] text-[#515966]">
                 <span className="font-mono tabular-nums">
-                  {datasetCsv.split(/\r?\n/).filter(Boolean).length - 1} data rows
-                </span>{' '}
-                queued · Original file remains immutable
+                  {Math.max(0, datasetCsv.split(/\r?\n/).filter(Boolean).length - 1)} data rows
+                </span>
+                <span>·</span>
+                <button
+                  type="button"
+                  onClick={() => downloadTextFile(datasetName, datasetCsv, 'text/csv;charset=utf-8')}
+                  className="inline-flex items-center gap-1 font-medium text-[#515966] hover:text-[#171B22] cursor-pointer"
+                >
+                  <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Download original</span>
+                </button>
+                {lastRunDurationMs !== null && (
+                  <span className="rounded border border-[#DFE1DC] bg-[#F7F7F4] px-2 py-0.5 font-mono text-[11px] tabular-nums text-[#515966]">
+                    {lastRunDurationMs} ms
+                  </span>
+                )}
               </div>
 
               <button
                 type="button"
                 onClick={() => void onRunStrategies()}
                 disabled={isRunningStrategies}
-                className="inline-flex items-center gap-2 rounded-md bg-[#3159C9] px-5 py-2.5 text-[14px] font-semibold text-white transition-colors hover:bg-[#2647A8] disabled:opacity-60 cursor-pointer"
+                className="inline-flex items-center gap-2 rounded-md bg-[#3159C9] px-5 py-2.5 text-[14px] font-semibold text-white shadow-xs transition-colors hover:bg-[#2647A8] disabled:opacity-60 cursor-pointer"
               >
                 <Play className="h-4 w-4" aria-hidden="true" />
                 <span>
-                  {isRunningStrategies ? 'Running three strategies...' : 'Run three repair strategies'}
+                  {isRunningStrategies ? 'Streaming strategies...' : 'Run & persist in real time'}
                 </span>
               </button>
             </div>
@@ -480,6 +560,55 @@ export function RepairLabScreen({
                 </button>
               </li>
             </ol>
+          </div>
+
+          {/* Live Real-Time Execution Console */}
+          <div className="rounded-md border border-[#DFE1DC] bg-[#171B22] text-[#F7F7F4] overflow-hidden">
+            <div className="flex items-center justify-between border-b border-white/10 px-4 py-2.5">
+              <div className="flex items-center gap-2">
+                <Terminal className="h-3.5 w-3.5 text-[#93C5FD]" aria-hidden="true" />
+                <span className="font-mono text-[11px] font-semibold uppercase tracking-[0.08em]">
+                  Live Execution Stream
+                </span>
+              </div>
+              <span className="inline-flex items-center gap-1.5 font-mono text-[11px] text-[#A7F3D0]">
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    isRunningStrategies ? 'bg-[#60A5FA] animate-pulse' : 'bg-[#34D399]'
+                  }`}
+                />
+                {isRunningStrategies ? 'LIVE' : 'IDLE'}
+              </span>
+            </div>
+            <div className="max-h-[260px] overflow-y-auto px-4 py-3 space-y-2.5 font-mono text-[11px]">
+              {liveEvents.length === 0 ? (
+                <p className="text-white/50">Awaiting execution stream...</p>
+              ) : (
+                liveEvents.map((ev) => (
+                  <div key={ev.id} className="leading-snug">
+                    <div className="flex items-center justify-between gap-2">
+                      <span
+                        className={`font-semibold ${
+                          ev.status === 'ok'
+                            ? 'text-[#6EE7B7]'
+                            : ev.status === 'error'
+                              ? 'text-[#FCA5A5]'
+                              : ev.status === 'running'
+                                ? 'text-[#93C5FD]'
+                                : 'text-[#FDE68A]'
+                        }`}
+                      >
+                        [{ev.status.toUpperCase()}] {ev.label}
+                      </span>
+                      {typeof ev.durationMs === 'number' && (
+                        <span className="shrink-0 text-white/40 tabular-nums">{ev.durationMs}ms</span>
+                      )}
+                    </div>
+                    {ev.detail && <p className="mt-0.5 break-words text-white/70">{ev.detail}</p>}
+                  </div>
+                ))
+              )}
+            </div>
           </div>
 
           <div className="rounded-md border border-[#DFE1DC] bg-[#EFEEE9] p-5 text-[13px] leading-relaxed text-[#515966]">

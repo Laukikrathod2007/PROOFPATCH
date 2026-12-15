@@ -8,6 +8,7 @@ import {
   X,
 } from 'lucide-react';
 import type { ArchilExecutionReport, ArchilStatusSummary } from '../../lib/archilAdapter';
+import type { LiveServerHealth } from '../../lib/liveStream';
 import type { ProofPatchRunResult } from '../../lib/proofpatch';
 import { shortHash } from './utils';
 
@@ -55,6 +56,7 @@ interface AppShellProps {
   archilStatus: ArchilStatusSummary | null;
   archilReport: ArchilExecutionReport | null;
   isRunningStrategies: boolean;
+  serverHealth?: LiveServerHealth | null;
   children: ReactNode;
 }
 
@@ -66,6 +68,7 @@ export function AppShell({
   archilStatus,
   archilReport,
   isRunningStrategies,
+  serverHealth,
   children,
 }: AppShellProps) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -256,9 +259,28 @@ export function AppShell({
             </div>
 
             <div className="flex items-center gap-3 shrink-0">
+              {serverHealth && (
+                <span
+                  title={`Last heartbeat: ${serverHealth.lastChecked}`}
+                  className={`inline-flex items-center gap-1.5 rounded border px-2 py-1 font-mono text-[11px] tabular-nums ${
+                    serverHealth.ok
+                      ? 'border-[#DFE1DC] bg-[#F7F7F4] text-[#515966]'
+                      : 'border-[#FECACA] bg-[#FEF2F2] text-[#991B1B]'
+                  }`}
+                >
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      serverHealth.ok ? 'bg-[#327B68] animate-pulse' : 'bg-[#991B1B]'
+                    }`}
+                    aria-hidden="true"
+                  />
+                  <span>{serverHealth.ok ? `API ${serverHealth.latencyMs}ms` : 'API offline'}</span>
+                </span>
+              )}
               {isRunningStrategies && (
-                <span className="font-mono text-[12px] text-[#3159C9]">
-                  Running pipelines...
+                <span className="inline-flex items-center gap-1.5 font-mono text-[12px] text-[#3159C9]">
+                  <span className="h-1.5 w-1.5 rounded-full bg-[#3159C9] animate-pulse" />
+                  Streaming pipelines...
                 </span>
               )}
               <button

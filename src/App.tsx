@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import {
   MESSY_CUSTOMER_ORDERS_CSV,
@@ -12,6 +12,7 @@ import {
   type StrategyId,
 } from './lib/proofpatch';
 import type { ArchilExecutionReport, ArchilStatusSummary } from './lib/archilAdapter';
+import type { LiveEventStatus, LiveServerHealth, LiveStreamEvent } from './lib/liveStream';
 import {
   buildInitialDecisions,
   executeApprovedChanges,
@@ -47,9 +48,15 @@ export default function App() {
 
   const [archilStatus, setArchilStatus] = useState<ArchilStatusSummary | null>(null);
   const [archilReport, setArchilReport] = useState<ArchilExecutionReport | null>(null);
+  const [liveEvents, setLiveEvents] = useState<LiveStreamEvent[]>([]);
+  const [lastRunDurationMs, setLastRunDurationMs] = useState<number | null>(null);
+  const [serverHealth, setServerHealth] = useState<LiveServerHealth | null>(null);
+
   const [isRunningStrategies, setIsRunningStrategies] = useState(false);
   const [isTestingArchil, setIsTestingArchil] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [isLiveEditing, setIsLiveEditing] = useState(false);
+  const editTimerRef = useRef<number | null>(null);
 
   const initializeDecisionsFromRun = useCallback((run: ProofPatchRunResult) => {
     const initial: Partial<Record<StrategyId, Record<string, DiffDecision>>> = {};
@@ -61,12 +68,59 @@ export default function App() {
     setValidationCheck(null);
   }, []);
 
+  // Poll /api/health every 15s for real server status & latency
+  useEffect(() => {
+    let cancelled = false;
+    const checkHealth = async () => {
+      const start = performance.now();
+      try {
+        const res = await fetch('/api/health');
+        const latencyMs = Math.max(1, Math.round(performance.now() - start));
+        if (!cancelled && res.ok) {
+          const data = await res.json();
+          setServerHealth({
+            ok: Boolean(data.ok),
+            latencyMs,
+            archilConfigured: Boolean(data.archilConfigured),
+            lastChecked: new Date().toISOString(),
+          });
+        }
+      } catch {
+        if (!cancelled) {
+          setServerHealth({
+            ok: false,
+            latencyMs: 0,
+            archilConfigured: false,
+            lastChecked: new Date().toISOString(),
+          });
+        }
+      }
+    };
+    void checkHealth();
+    const interval = window.setInterval(() => void checkHealth(), 15000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(interval);
+    };
+  }, []);
+
+  const pushLiveEvent = useCallback((ev: Omit<LiveStreamEvent, 'id'>) => {
+    setLiveEvents((prev) => [
+      ...prev.slice(-24),
+      { ...ev, id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}` },
+    ]);
+  }, []);
+
   const executeRun = useCallback(
     async (csvText: string = datasetCsv, name: string = datasetName) => {
       setErrorMsg(null);
       setIsRunningStrategies(true);
+      setLiveEvents([]);
+      setLastRunDurationMs(null);
+      const tStart = performance.now();
+
       try {
-        const res = await fetch('/api/proofpatch/run', {
+        const res = await fetch('/api/proofpatch/stream', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -75,21 +129,126 @@ export default function App() {
             fromCheckpoint: checkpointInput.trim() || undefined,
           }),
         });
-        const data = await res.json();
-        if (!res.ok) {
-          setErrorMsg(data.error || 'Failed to run parallel repair strategies.');
-          return;
+
+        if (!res.ok || !res.body) {
+          throw new Error('SSE stream unavailable');
         }
-        const run = data.run as ProofPatchRunResult;
-        setRunResult(run);
-        setArchilReport(data.archil as ArchilExecutionReport);
-        initializeDecisionsFromRun(run);
-      } catch {
-        // Fallback to pure client deterministic execution if backend is unreachable
-        try {
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        let receivedComplete = false;
+
+        const processBlock = (block: string) => {
+          const lines = block.split('\n');
+          let eventName = 'message';
+          let dataLine = '';
+          for (const line of lines) {
+            if (line.startsWith('event:')) eventName = line.slice(6).trim();
+            else if (line.startsWith('data:')) dataLine += line.slice(5).trim();
+          }
+          if (!dataLine) return;
+          let payload: Record<string, unknown>;
+          try {
+            payload = JSON.parse(dataLine) as Record<string, unknown>;
+          } catch {
+            return;
+          }
+          const timestamp =
+            typeof payload.timestamp === 'string' ? payload.timestamp : new Date().toISOString();
+
+          if (eventName === 'stage') {
+            pushLiveEvent({
+              kind: 'stage',
+              label: String(payload.label ?? 'Stage'),
+              status: (payload.status as LiveEventStatus) ?? 'ok',
+              detail: String(payload.detail ?? ''),
+              durationMs: typeof payload.durationMs === 'number' ? payload.durationMs : undefined,
+              timestamp,
+            });
+          } else if (eventName === 'strategy') {
+            pushLiveEvent({
+              kind: 'strategy',
+              label: String(payload.name ?? payload.id ?? 'Strategy'),
+              status: 'ok',
+              detail: String(payload.detail ?? ''),
+              timestamp,
+            });
+          } else if (eventName === 'archil_event') {
+            pushLiveEvent({
+              kind: 'archil_event',
+              label: String(payload.step ?? 'Archil'),
+              status: (payload.status as LiveEventStatus) ?? 'ok',
+              detail: String(payload.detail ?? ''),
+              timestamp,
+            });
+          } else if (eventName === 'complete') {
+            receivedComplete = true;
+            const run = payload.run as ProofPatchRunResult;
+            const archil = payload.archil as ArchilExecutionReport;
+            setRunResult(run);
+            setArchilReport(archil);
+            initializeDecisionsFromRun(run);
+            const totalMs =
+              typeof payload.totalMs === 'number'
+                ? payload.totalMs
+                : Math.round((performance.now() - tStart) * 10) / 10;
+            setLastRunDurationMs(totalMs);
+            pushLiveEvent({
+              kind: 'complete',
+              label: 'Parallel repair run complete',
+              status: 'ok',
+              detail: `Finished in ${totalMs} ms · Original SHA-256 ${run.originalMetrics.originalHash.slice(0, 12)}...`,
+              durationMs: totalMs,
+              timestamp,
+            });
+          } else if (eventName === 'error') {
+            setErrorMsg(String(payload.error ?? 'Failed to parse CSV dataset.'));
+            pushLiveEvent({
+              kind: 'error',
+              label: 'Run failed',
+              status: 'error',
+              detail: String(payload.error ?? 'Unknown error'),
+              timestamp,
+            });
+          }
+        };
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const parts = buffer.split('\n\n');
+          buffer = parts.pop() ?? '';
+          for (const part of parts) {
+            if (part.trim()) processBlock(part);
+          }
+        }
+        if (buffer.trim()) processBlock(buffer);
+
+        if (!receivedComplete && !errorMsg) {
+          // Graceful fallback if stream ended early without complete
           const localRun = await runProofPatchStrategies(csvText, name);
           setRunResult(localRun);
           initializeDecisionsFromRun(localRun);
+        }
+      } catch {
+        // Fallback to pure client deterministic execution if backend is unreachable
+        try {
+          const localStart = performance.now();
+          const localRun = await runProofPatchStrategies(csvText, name);
+          const ms = Math.round((performance.now() - localStart) * 10) / 10;
+          setRunResult(localRun);
+          initializeDecisionsFromRun(localRun);
+          setLastRunDurationMs(ms);
+          pushLiveEvent({
+            kind: 'complete',
+            label: 'Local deterministic fallback complete',
+            status: 'warn',
+            detail: `Backend unreachable · Executed 3 strategies in browser in ${ms} ms`,
+            durationMs: ms,
+            timestamp: new Date().toISOString(),
+          });
         } catch (localErr) {
           setErrorMsg(
             localErr instanceof Error ? localErr.message : 'Failed to parse CSV dataset.'
@@ -99,7 +258,36 @@ export default function App() {
         setIsRunningStrategies(false);
       }
     },
-    [checkpointInput, datasetCsv, datasetName, initializeDecisionsFromRun]
+    [checkpointInput, datasetCsv, datasetName, errorMsg, initializeDecisionsFromRun, pushLiveEvent]
+  );
+
+  // Instant debounced client-side re-computation when editing raw CSV live
+  const handleLiveEditCsv = useCallback(
+    (nextCsv: string) => {
+      setDatasetCsv(nextCsv);
+      setIsLiveEditing(true);
+      if (editTimerRef.current) {
+        window.clearTimeout(editTimerRef.current);
+      }
+      editTimerRef.current = window.setTimeout(() => {
+        void (async () => {
+          try {
+            const t0 = performance.now();
+            const liveRun = await runProofPatchStrategies(nextCsv, datasetName);
+            const ms = Math.round((performance.now() - t0) * 10) / 10;
+            setErrorMsg(null);
+            setRunResult(liveRun);
+            initializeDecisionsFromRun(liveRun);
+            setLastRunDurationMs(ms);
+          } catch (err) {
+            setErrorMsg(err instanceof Error ? err.message : 'Invalid CSV format.');
+          } finally {
+            setIsLiveEditing(false);
+          }
+        })();
+      }, 280);
+    },
+    [datasetName, initializeDecisionsFromRun]
   );
 
   useEffect(() => {
@@ -114,6 +302,9 @@ export default function App() {
       }
       await executeRun(MESSY_CUSTOMER_ORDERS_CSV, 'customer_orders.csv');
     })();
+    return () => {
+      if (editTimerRef.current) window.clearTimeout(editTimerRef.current);
+    };
     // Run once on initial mount
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -133,18 +324,41 @@ export default function App() {
   const handleVerifyWriteAndRead = async () => {
     setErrorMsg(null);
     setIsTestingArchil(true);
+    pushLiveEvent({
+      kind: 'stage',
+      label: 'Starting live Archil write + read-back verification',
+      status: 'running',
+      detail: 'Sending payload to /api/archil/persistence-test...',
+      timestamp: new Date().toISOString(),
+    });
     try {
+      const t0 = performance.now();
       const res = await fetch('/api/archil/persistence-test', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ datasetCsv }),
       });
       const report = (await res.json()) as ArchilExecutionReport;
+      const ms = Math.round((performance.now() - t0) * 10) / 10;
       setArchilReport(report);
+      pushLiveEvent({
+        kind: 'archil_event',
+        label: report.connected ? 'Archil verification passed' : 'Archil verification notice',
+        status: report.connected ? 'ok' : report.configured ? 'error' : 'unconfigured',
+        detail: report.branchSupport,
+        durationMs: ms,
+        timestamp: new Date().toISOString(),
+      });
     } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : 'Failed to reach Archil verification endpoint.'
-      );
+      const msg = err instanceof Error ? err.message : 'Failed to reach Archil verification endpoint.';
+      setErrorMsg(msg);
+      pushLiveEvent({
+        kind: 'error',
+        label: 'Archil verification error',
+        status: 'error',
+        detail: msg,
+        timestamp: new Date().toISOString(),
+      });
     } finally {
       setIsTestingArchil(false);
     }
@@ -224,6 +438,7 @@ export default function App() {
         archilStatus={archilStatus}
         archilReport={archilReport}
         isRunningStrategies={isRunningStrategies}
+        serverHealth={serverHealth}
       >
         <AnimatePresence mode="wait">
           <motion.div
@@ -240,7 +455,11 @@ export default function App() {
                 runResult={runResult}
                 archilReport={archilReport}
                 isRunningStrategies={isRunningStrategies}
+                isLiveEditing={isLiveEditing}
+                liveEvents={liveEvents}
+                lastRunDurationMs={lastRunDurationMs}
                 errorMsg={errorMsg}
+                onLiveEditCsv={handleLiveEditCsv}
                 onRunStrategies={(csv, name) => executeRun(csv ?? datasetCsv, name ?? datasetName)}
                 onLoadSample={handleLoadSample}
                 onUploadDataset={handleUploadDataset}
